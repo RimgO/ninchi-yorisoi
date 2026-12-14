@@ -108,7 +108,7 @@ body[data-tab="home"] #tab-home,body[data-tab="timeline"] #tab-timeline,body[dat
       <h2 style="font-size:16px">ドラレコ式メモ</h2>
       <span class="muted" id="dash-state">停止中</span>
     </div>
-    <p class="muted" style="margin:0">マイクで話した内容を文字にし、会話シナリオに当たった発話だけを色付きでメモに残します。バッファは直近10分で、60分たつと自動で止まります。</p>
+    <p class="muted" style="margin:0">マイクで話した内容を文字にし、会話シナリオに当たった発話だけを色付きでメモに残します。バッファは直近10分です。マイクは止めるまで動き続け、12時間たつと自動で止まります。長く使うときは充電しながら、この画面を開いたままにしてください。</p>
     <p style="margin:0;font-size:13px;color:var(--alert)">試作ではブラウザ標準の音声認識を使うため、音声が端末の外(AppleやGoogleのサーバー)へ送られる場合があります。実際の看病の会話ではなく、試し用の会話でお使いください。</p>
     <label class="switch" for="keep-audio"><input type="checkbox" id="keep-audio"> 残した発話の音声も保存する</label>
     <p class="muted" style="margin:0">オンにすると、記録やメモに残した発話の前後(最大40秒ほど)だけを、この端末の中に保存します。残さなかった会話の音声は捨てます。文字起こしが動かなくなる機種では、オフにしてください。</p>
@@ -897,7 +897,10 @@ function startAudio(){
   audioMsg('');
   navigator.mediaDevices.getUserMedia({audio:true}).then(function(st){
     if(!micOn||!S.keepAudio||stream){st.getTracks().forEach(function(t){t.stop()});return}
-    stream=st;newSeg();
+    stream=st;
+    /* 通話などでマイクが切られたら、聞き取り中は録音を取り直す */
+    st.getTracks().forEach(function(t){t.onended=function(){if(stream===st){stopAudio();if(micOn)setTimeout(startAudio,1000)}}});
+    newSeg();
   }).catch(function(){audioMsg('マイクの音声を取得できなかったため、音声は保存しません。文字起こしだけ続けます。')});
 }
 function newSeg(){
@@ -952,18 +955,46 @@ function startMic(){
     if(ev.error==='not-allowed'||ev.error==='service-not-allowed'){micOn=false;micMsg('マイクを使えません。設定でマイクと音声認識を許可してください。ホーム画面から開いて動かない場合は、Safariで開いてください。')}
     else if(ev.error!=='no-speech'&&ev.error!=='aborted')micMsg('音声認識が止まりました('+ev.error+')。');
   };
+  rec.onstart=function(){recLive=true};
   rec.onend=function(){
-    if(micOn){try{rec.start()}catch(e){micOn=false}}
-    if(!micOn){clearInterval(micTick);stopAudio();$('interim').textContent='';renderBuf()}
+    recLive=false;
+    if(micOn)restartRec();
+    if(!micOn){clearInterval(micTick);clearTimeout(recRetry);unlockScreen();stopAudio();$('interim').textContent='';renderBuf()}
   };
-  try{rec.start();micOn=true}catch(e){micOn=false;micMsg('音声認識を開始できませんでした。')}
+  try{rec.start();micOn=true;micStart=Date.now()}catch(e){micOn=false;micMsg('音声認識を開始できませんでした。')}
+  if(micOn)lockScreen();
   /* 聞き取っていた時間を日ごとに分単位で数える(回数を見るときの目安) */
   if(micOn)startAudio();
-  clearInterval(micTick);if(micOn)micTick=setInterval(function(){var k=dayKey(Date.now());S.listen[k]=(S.listen[k]||0)+1;save()},60000);
-  clearTimeout(micTimer);micTimer=setTimeout(function(){if(micOn){stopMic();micMsg('60分たったため自動で止めました。')}},3600000);
+  clearInterval(micTick);if(micOn)micTick=setInterval(function(){
+    var k=dayKey(Date.now());S.listen[k]=(S.listen[k]||0)+1;save();
+    if(Date.now()-micStart>=MIC_MAX){stopMic();micMsg('12時間たったため自動で止めました。');return}
+    if(!recLive)restartRec();
+  },60000);
   renderBuf();
 }
-function stopMic(){micOn=false;clearTimeout(micTimer);clearInterval(micTick);stopAudio();if(rec){try{rec.stop()}catch(e){}}$('interim').textContent='';renderBuf()}
+/* 長時間の聞き取り: 認識が切れたら自動でつなぎ直し、画面が消えないようにする */
+var MIC_MAX=12*3600000,micStart=0,recLive=false,recRetry=null,wake=null;
+function restartRec(){
+  clearTimeout(recRetry);
+  if(!micOn||recLive||!rec)return;
+  try{rec.start()}catch(e){}
+  recRetry=setTimeout(function(){if(micOn&&!recLive)restartRec()},2000);
+}
+function lockScreen(){
+  if(!navigator.wakeLock||!navigator.wakeLock.request||wake)return;
+  navigator.wakeLock.request('screen').then(function(w){
+    if(!micOn){try{w.release()}catch(e){}return}
+    wake=w;w.addEventListener('release',function(){wake=null});
+  }).catch(function(){});
+}
+function unlockScreen(){if(wake){try{wake.release()}catch(e){}}wake=null}
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState!=='visible'||!micOn)return;
+  /* 画面に戻ったとき: 画面ロック防止を取り直し、止まっていた認識と録音をつなぎ直す */
+  lockScreen();if(!recLive)restartRec();
+  if(S.keepAudio&&(!stream||stream.getTracks().some(function(t){return t.readyState==='ended'}))){stopAudio();startAudio()}
+});
+function stopMic(){micOn=false;clearTimeout(micTimer);clearTimeout(recRetry);clearInterval(micTick);unlockScreen();stopAudio();if(rec){try{rec.stop()}catch(e){}}$('interim').textContent='';renderBuf()}
 
 /* 位置情報 */
 function dist(a,b){var R=6371000,q=Math.PI/180,dl=(b.lat-a.lat)*q,dg=(b.lng-a.lng)*q,x=Math.sin(dl/2)*Math.sin(dl/2)+Math.cos(a.lat*q)*Math.cos(b.lat*q)*Math.sin(dg/2)*Math.sin(dg/2);return 2*R*Math.asin(Math.sqrt(x))}
