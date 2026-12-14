@@ -109,7 +109,9 @@ body[data-tab="home"] #tab-home,body[data-tab="timeline"] #tab-timeline,body[dat
       <span class="muted" id="dash-state">停止中</span>
     </div>
     <p class="muted" style="margin:0">マイクで話した内容を文字にし、会話シナリオに当たった発話だけを色付きでメモに残します。バッファは直近10分で、60分たつと自動で止まります。</p>
-    <p style="margin:0;font-size:13px;color:var(--alert)">試作ではブラウザ標準の音声認識を使うため、音声が端末の外(AppleやGoogleのサーバー)へ送られる場合があります。実際の看病の会話ではなく、試し用の会話でお使いください。音声は保存しません。</p>
+    <p style="margin:0;font-size:13px;color:var(--alert)">試作ではブラウザ標準の音声認識を使うため、音声が端末の外(AppleやGoogleのサーバー)へ送られる場合があります。実際の看病の会話ではなく、試し用の会話でお使いください。</p>
+    <label class="switch" for="keep-audio"><input type="checkbox" id="keep-audio"> 残した発話の音声も保存する</label>
+    <p class="muted" style="margin:0">オンにすると、記録やメモに残した発話の前後(最大40秒ほど)だけを、この端末の中に保存します。残さなかった会話の音声は捨てます。文字起こしが動かなくなる機種では、オフにしてください。</p>
     <div class="row">
       <button class="btn primary" data-act="mic-toggle" id="mic-toggle">マイクで文字起こし</button>
       <button class="btn" data-act="dash-toggle" id="dash-toggle">サンプル会話を流す</button>
@@ -118,6 +120,7 @@ body[data-tab="home"] #tab-home,body[data-tab="timeline"] #tab-timeline,body[dat
     <p class="muted" id="interim" style="margin:0;min-height:1.6em" aria-live="polite"></p>
     <ul class="buf" id="buf"></ul>
     <p class="muted" id="mic-msg" role="status" style="margin:0"></p>
+    <p class="muted" id="audio-msg" role="status" style="margin:0"></p>
     <div class="row">
       <input class="field" id="say" style="flex:1;min-width:0;width:auto" placeholder="発話を入力して判定を試す">
       <button class="btn" data-act="say">流す</button>
@@ -130,6 +133,15 @@ body[data-tab="home"] #tab-home,body[data-tab="timeline"] #tab-timeline,body[dat
 .day{font-family:var(--display);font-size:14px;color:var(--muted);margin:6px 0 0}
 .tl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .tl li{display:grid;grid-template-columns:48px 1fr auto;gap:8px;align-items:start}
+.tl button.what{display:block;width:100%;text-align:left;border:0;background:none;padding:0;border-radius:8px}
+.tl button.what>span.meta{display:block}
+.tl li.detail{display:block;background:var(--bg);border-radius:10px;padding:10px 12px}
+.tl li.detail .full{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.tl li.detail audio{display:block;width:100%;margin:4px 0}
+.tl li.open-row{font-weight:inherit}
+.tl li.open-row time{color:var(--accent)}
+.bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:99px}
 .tl time{font-variant-numeric:tabular-nums;font-weight:700;padding-top:1px}
 .tl .what{min-width:0;overflow-wrap:anywhere}
 .tl img{max-width:100%;border-radius:10px;margin-top:6px;display:block}
@@ -257,8 +269,10 @@ table.num th{font-weight:700;color:var(--muted);font-size:12px}
   <div class="card stack">
     <h3>データ</h3>
     <p class="muted" style="margin:0" id="store-note">記録はこの端末の中だけに保存します。</p>
+    <div class="stack" id="store-use" aria-live="polite"></div>
     <div class="row">
       <button class="btn" data-act="clear-sample">サンプルの記録を消す</button>
+      <button class="btn" data-act="clear-audio">音声をすべて消す</button>
       <button class="btn" data-act="clear-all" id="clear-all" style="color:var(--alert)">すべての記録を消す</button>
     </div>
   </div>
@@ -353,6 +367,37 @@ var GAPS=[['5分以内',3],['30分以内',20],['数時間ぶり',180]];
   S.heard=S.heard||[];S.listen=S.listen||{};S.repeatOn=true;S.v=2;
   try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
 })();
+/* v3: 残した発話の音声を保存する設定 */
+if(!(S.v>=3)){S.keepAudio=true;S.v=3;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+var openId=null,urls=[];
+
+/* 音声クリップの保存先(IndexedDB)。記録本体のlocalStorageには入りきらないため分ける */
+var DBN='ninchi-yorisoi',db=null;
+function openDb(cb){
+  if(db)return cb(db);
+  if(!window.indexedDB)return cb(null);
+  var r;try{r=indexedDB.open(DBN,1)}catch(e){return cb(null)}
+  r.onupgradeneeded=function(){r.result.createObjectStore('clips',{keyPath:'id'})};
+  r.onsuccess=function(){db=r.result;cb(db)};
+  r.onerror=function(){cb(null)};
+}
+function clipTx(mode,fn,done){
+  openDb(function(d){
+    if(!d)return done&&done(false);
+    var tx;try{tx=d.transaction('clips',mode)}catch(e){return done&&done(false)}
+    tx.oncomplete=function(){done&&done(true)};tx.onerror=tx.onabort=function(){done&&done(false)};
+    fn(tx.objectStore('clips'));
+  });
+}
+function clipPut(c,cb){clipTx('readwrite',function(st){st.put(c)},cb)}
+function clipDel(ids,cb){if(!ids.length)return cb&&cb(true);clipTx('readwrite',function(st){ids.forEach(function(i){st.delete(i)})},cb)}
+function clipClear(cb){clipTx('readwrite',function(st){st.clear()},cb)}
+function clipGet(id,cb){var out=null;clipTx('readonly',function(st){var q=st.get(id);q.onsuccess=function(){out=q.result||null}},function(){cb(out)})}
+function clipAll(cb){var out=[];clipTx('readonly',function(st){var q=st.openCursor();q.onsuccess=function(){var c=q.result;if(c){out.push({id:c.value.id,size:c.value.size||0});c.continue()}}},function(){cb(out)})}
+function usedClips(){var u={};S.events.forEach(function(e){(e.clips||[]).forEach(function(i){u[i]=1})});return u}
+/* 記録を消したあと、どの記録からも使われなくなった音声を消す */
+function dropClips(ids){var u=usedClips();clipDel((ids||[]).filter(function(i){return !u[i]}),function(){renderStore()})}
+function clipsOf(list){var a=[];list.forEach(function(e){(e.clips||[]).forEach(function(i){a.push(i)})});return a}
 var evOf=function(id){for(var i=0;i<S.events.length;i++)if(S.events[i].id===id)return S.events[i];return null};
 
 function extraText(e){
@@ -409,9 +454,42 @@ function renderTimeline(){
     if(e.src==='auto')chips+=' <span class="chip auto">自動 ・ '+esc(e.scenario)+'</span>';
     if(e.src==='dash')chips+=' <span class="chip">ドラレコ</span>';
     if(e.sample)chips+=' <span class="chip">サンプル</span>';
-    h+='<li><time>'+hm(e.t)+'</time><div class="what">'+body+'<div>'+chips+'</div></div><button class="del" data-act="del" data-v="'+esc(e.id)+'" aria-label="この記録を消す">消す</button></li>';
+    if(e.clips&&e.clips.length)chips+=' <span class="chip">🔊 音声</span>';
+    var op=openId===e.id;
+    h+='<li'+(op?' class="open-row"':'')+'><time>'+hm(e.t)+'</time><button class="what" data-act="open" data-v="'+esc(e.id)+'" aria-expanded="'+op+'">'+body+'<span class="meta">'+chips+'</span></button><button class="del" data-act="del" data-v="'+esc(e.id)+'" aria-label="この記録を消す">消す</button></li>';
+    if(op)h+=detailHtml(e);
   });
   $('tl').innerHTML=h+'</ul>';
+  fillAudio();
+}
+/* 開いた項目の全文・写真・音声 */
+function detailHtml(e){
+  var t=e.kind==='event'?(typeOf(e.typeId)||{name:'記録',icon:''}):null,x=e.kind==='event'?extraText(e):'';
+  var full=e.kind==='event'?(t.icon+' '+t.name+(x?' '+x:'')+(e.note?'\n「'+e.note+'」':'')):e.text;
+  var has=e.clips&&e.clips.length;
+  return '<li class="detail"><p class="muted" style="margin:0">'+dayLabel(e.t)+' '+hm(e.t)+' ・ '+esc(e.place||'')+(e.scenario?' ・ '+esc(e.scenario):'')+'</p>'+
+    '<p class="full">'+esc(full)+'</p>'+
+    '<div id="detail-audio">'+(has?'<p class="muted" style="margin:0">音声を読み込んでいます。</p>':'<p class="muted" style="margin:0">この項目に音声はありません。</p>')+'</div>'+
+    '<div class="row" style="margin-top:8px">'+(has?'<button class="btn small" data-act="del-audio" data-v="'+esc(e.id)+'">この音声を消す</button>':'')+'<button class="btn small" data-act="open" data-v="'+esc(e.id)+'" style="margin-left:auto">閉じる</button></div></li>';
+}
+function fillAudio(){
+  urls.forEach(function(u){try{URL.revokeObjectURL(u)}catch(x){}});urls=[];
+  var box=$('detail-audio'),e=openId?evOf(openId):null;
+  if(!box||!e||!e.clips||!e.clips.length)return;
+  var ids=e.clips.slice(),got=[],left=ids.length,forId=openId;
+  ids.forEach(function(id,i){clipGet(id,function(c){got[i]=c;if(--left===0)done()})});
+  function done(){
+    if(openId!==forId||!$('detail-audio'))return;
+    var h='',n=0,wait=0;
+    got.forEach(function(c,i){
+      if(!c||!c.blob||!c.size){if(curSeg&&curSeg.id===ids[i]||prevSeg&&prevSeg.id===ids[i]&&!prevSeg.done)wait++;return}
+      var u=URL.createObjectURL(c.blob);urls.push(u);n++;
+      h+='<p class="muted" style="margin:0">'+hm(c.t)+' からの音声('+fmtB(c.size)+')</p><audio controls preload="metadata" src="'+u+'"></audio>';
+    });
+    if(wait)h+='<p class="muted" style="margin:0">録音中の区切りがあります。20秒ほどあとに開き直すと再生できます。</p>';
+    if(!n&&!wait)h='<p class="muted" style="margin:0">音声を読み込めませんでした。</p>';
+    $('detail-audio').innerHTML=h;
+  }
 }
 
 /* まとめ */
@@ -449,12 +527,33 @@ function renderSettings(){
       '<input class="field" id="sk-'+c.id+'" data-chg="sc-keys" data-v="'+c.id+'" value="'+esc(c.keys.join('、'))+'" aria-label="'+esc(c.name)+'のキーワード"></li>'}).join('');
   $('set-mask').innerHTML=S.mask.length?S.mask.map(function(m,i){
     return '<li><span class="grow">'+esc(m.word)+' → '+esc(m.label)+'</span><button class="del" data-act="del-mask" data-v="'+i+'">消す</button></li>'}).join(''):'<li class="muted">登録はありません。</li>';
-  $('geo-on').checked=!!S.geo;$('repeat-on').checked=!!S.repeatOn;
+  $('geo-on').checked=!!S.geo;$('repeat-on').checked=!!S.repeatOn;$('keep-audio').checked=!!S.keepAudio;renderStore();
   $('set-places').innerHTML=S.places.map(function(p){
     return '<li><span class="grow">'+esc(p)+' <span class="muted">'+(S.placeGeo[p]?'登録済み':'未登録')+'</span></span><button class="btn small" data-act="reg-place" data-v="'+esc(p)+'">現在地を登録</button></li>'}).join('');
   noteStore();
 }
 
+/* 保存容量 */
+function fmtB(b){return b<1024?b+' B':(b<1048576?r1(b/1024)+' KB':r1(b/1048576)+' MB')}
+function renderStore(){
+  var el=$('store-use');if(!el)return;
+  var js='';try{js=JSON.stringify(S)}catch(e){}
+  /* localStorageは1文字2バイトで数える */
+  var all=js.length*2,ph=0,np=0;
+  S.events.forEach(function(e){if(e.photo){ph+=e.photo.length*2;np++}});
+  clipAll(function(cl){
+    var ab=0;cl.forEach(function(c){ab+=c.size});
+    var row=function(a,b,strong){return '<tr><td>'+(strong?'<strong>'+a+'</strong>':a)+'</td><td>'+(strong?'<strong>'+b+'</strong>':b)+'</td></tr>'};
+    var pct=Math.min(100,Math.round(all/5242880*100));
+    var h='<table class="num"><tbody>'+row('記録とメモ('+S.events.length+'件)',fmtB(all-ph))+row('写真('+np+'枚)',fmtB(ph))+row('音声('+cl.length+'件)',fmtB(ab))+row('合計',fmtB(all+ab),true)+'</tbody></table>'+
+      '<div><div class="bar" role="img" aria-label="記録・メモ・写真の保存先の使用率 '+pct+'%"><i style="width:'+pct+'%"></i></div><p class="muted" style="margin:4px 0 0">記録・メモ・写真の保存先は上限の目安が約5MBで、いま'+pct+'%です。音声は別の保存先に入ります。</p></div>'+
+      '<p class="muted" id="store-est" style="margin:0"></p>';
+    el.innerHTML=h;
+    if(navigator.storage&&navigator.storage.estimate){navigator.storage.estimate().then(function(q){
+      var t=$('store-est');if(t&&q&&q.quota)t.textContent='ブラウザの見積もり: このサイト全体で '+fmtB(q.usage||0)+' を使用 / 利用できるのは約 '+fmtB(q.quota)+'。';
+    }).catch(function(){})}
+  });
+}
 function renderAll(){renderHome();renderBuf();renderTimeline();renderSummary();renderChange();renderSettings()}
 
 /* ドラレコ */
@@ -471,14 +570,14 @@ function saveLines(lines,src,sc){
   if(sc&&sc.track){
     /* 変化の記録の対象は、メモではなく記録(イベント)として残す。60秒以内の同じ種別は1件にまとめる */
     var t0=lines[0].t,dup=S.events.some(function(p){return p.kind==='event'&&p.typeId===sc.typeId&&p.src==='auto'&&Math.abs(t0-p.t)<60000});
-    if(!dup)S.events.push({id:uid(),kind:'event',typeId:sc.typeId,t:t0,place:S.place,extra:'',note:text,src:'auto',scenario:sc.name});
+    if(!dup){var te={id:uid(),kind:'event',typeId:sc.typeId,t:t0,place:S.place,extra:'',note:text,src:'auto',scenario:sc.name};attachAudio(te);S.events.push(te)}
     lines.forEach(function(l){l.saved=true});
     save();renderBuf();renderTimeline();renderSummary();renderChange();return;
   }
   var prev=null;
   if(src==='auto'){for(var i=S.events.length-1;i>=0;i--){var p=S.events[i];if(p.src==='auto'){if(p.scenario===sc.name&&Date.now()-p.t2<15000)prev=p;break}}}
-  if(prev){prev.text+=' / '+text;prev.t2=Date.now()}
-  else S.events.push({id:uid(),kind:'memo',t:lines[0].t,t2:Date.now(),place:S.place,text:text,src:src,scenario:sc?sc.name:''});
+  if(prev){prev.text+=' / '+text;prev.t2=Date.now();attachAudio(prev)}
+  else{var me={id:uid(),kind:'memo',t:lines[0].t,t2:Date.now(),place:S.place,text:text,src:src,scenario:sc?sc.name:''};attachAudio(me);S.events.push(me)}
   lines.forEach(function(l){l.saved=true});
   save();renderBuf();renderTimeline();renderSummary();
 }
@@ -494,7 +593,7 @@ function findRepeat(text,t){
 }
 function gapLabel(m){return m<60?m+'分ぶり':(m<1440?(Math.round(m/6)/10)+'時間ぶり':'1日ぶり')}
 function saveRepeat(l){
-  S.events.push({id:uid(),kind:'event',typeId:'repeat',t:l.t,place:S.place,extra:gapLabel(l.rep.gap),gap:l.rep.gap,topic:l.rep.topic,note:l.text,src:'auto',scenario:'同じ話'});
+  var re={id:uid(),kind:'event',typeId:'repeat',t:l.t,place:S.place,extra:gapLabel(l.rep.gap),gap:l.rep.gap,topic:l.rep.topic,note:l.text,src:'auto',scenario:'同じ話'};attachAudio(re);S.events.push(re);
   l.repSaved=true;if(!l.sc)l.saved=true;
   save();renderTimeline();renderSummary();renderChange();
 }
@@ -661,6 +760,7 @@ document.addEventListener('change',function(ev){
   var el=ev.target,c=el.getAttribute('data-chg'),v=el.getAttribute('data-v');
   if(el.id==='sum-range'||el.id==='sum-mask'){renderSummary();return}
   if(el.id==='auto-save'){S.auto=el.checked;save();return}
+  if(el.id==='keep-audio'){S.keepAudio=el.checked;save();if(micOn){if(S.keepAudio)startAudio();else stopAudio()}return}
   if(el.id==='repeat-on'){S.repeatOn=el.checked;if(!S.repeatOn)S.heard=[];save();return}
   if(el.id==='geo-on'){S.geo=el.checked;save();if(S.geo)startGeo();else stopGeo();return}
   if(c==='type-vis'){var t=typeOf(v);if(t){t.hidden=!el.checked;save();renderHome()}}
@@ -679,11 +779,12 @@ document.addEventListener('click',function(ev){
       [].forEach.call(document.querySelectorAll('nav.tabs button'),function(b){if(b.getAttribute('data-v')===v)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
       if(v==='summary')renderSummary();
       if(v==='change')renderChange();
+      if(v==='settings')renderStore();
       window.scrollTo(0,0);break;
     case 'place':S.place=v;save();renderHome();break;
     case 'rec':
       e={id:uid(),kind:'event',typeId:v,t:Date.now(),place:S.place,extra:''};
-      S.events.push(e);lastId=e.id;save();renderHome();renderTimeline();renderSummary();renderChange();
+      attachAudio(e);S.events.push(e);lastId=e.id;save();renderHome();renderTimeline();renderSummary();renderChange();
       if(navigator.vibrate){try{navigator.vibrate(20)}catch(x){}}
       break;
     case 'lv':e=evOf(lastId);if(e){e.extra=e.extra===v?'':v;save();renderHome();renderTimeline();renderSummary()}break;
@@ -697,7 +798,10 @@ document.addEventListener('click',function(ev){
         .catch(function(){$('chg-msg').textContent='コピーできませんでした'});
       break;
     case 'shift':e=evOf(lastId);if(e){e.t-=(+v)*60000;save();renderHome();renderTimeline();renderSummary()}break;
-    case 'undo':S.events=S.events.filter(function(x){return x.id!==lastId});lastId=null;save();renderHome();renderTimeline();renderSummary();break;
+    case 'undo':var ue=evOf(lastId),uc=ue?clipsOf([ue]):[];S.events=S.events.filter(function(x){return x.id!==lastId});lastId=null;save();dropClips(uc);renderHome();renderTimeline();renderSummary();renderChange();break;
+    case 'open':openId=openId===v?null:v;renderTimeline();break;
+    case 'del-audio':e=evOf(v);if(e){var dc=e.clips||[];delete e.clips;save();dropClips(dc);renderTimeline()}break;
+    case 'clear-audio':S.events.forEach(function(x){delete x.clips});save();clipClear(function(){renderStore();renderTimeline()});break;
     case 'memo':
       var tx=$('memo-text').value.trim();if(!tx&&!photoData)break;
       S.events.push({id:uid(),kind:'memo',t:Date.now(),place:S.place,text:tx||'(写真のみ)',photo:photoData,src:'hand'});
@@ -727,7 +831,7 @@ document.addEventListener('click',function(ev){
     case 'filter':filter=v;
       [].forEach.call(document.querySelectorAll('#tl-filter button'),function(b){b.setAttribute('aria-pressed',b.getAttribute('data-v')===v)});
       renderTimeline();break;
-    case 'del':S.events=S.events.filter(function(x){return x.id!==v});if(lastId===v)lastId=null;save();renderHome();renderTimeline();renderSummary();renderChange();break;
+    case 'del':var de=evOf(v),dl=de?clipsOf([de]):[];S.events=S.events.filter(function(x){return x.id!==v});if(lastId===v)lastId=null;if(openId===v)openId=null;save();dropClips(dl);renderHome();renderTimeline();renderSummary();renderChange();break;
     case 'copy':
       var txt=buildSummary();
       (navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(txt):Promise.reject())
@@ -742,12 +846,59 @@ document.addEventListener('click',function(ev){
       var w=$('mask-word').value.trim(),lb=$('mask-label').value.trim();if(!w)break;
       S.mask.push({word:w,label:lb||'[伏せ字]'});$('mask-word').value='';$('mask-label').value='';save();renderSettings();renderSummary();break;
     case 'del-mask':S.mask.splice(+v,1);save();renderSettings();renderSummary();break;
-    case 'clear-sample':S.events=S.events.filter(function(x){return !x.sample});save();renderAll();break;
+    case 'clear-sample':var sl=clipsOf(S.events.filter(function(x){return x.sample}));S.events=S.events.filter(function(x){return !x.sample});save();dropClips(sl);renderAll();break;
     case 'clear-all':
       if(!armed){armed=true;el.textContent='もう一度押すと消去します';break}
-      armed=false;el.textContent='すべての記録を消す';S.events=[];S.heard=[];S.listen={};lastId=null;buffer=[];save();renderAll();break;
+      armed=false;el.textContent='すべての記録を消す';S.events=[];S.heard=[];S.listen={};lastId=null;openId=null;buffer=[];save();clipClear(function(){renderStore()});renderAll();break;
   }
 });
+
+/* 音声の保存: 20秒ごとに区切って録音し、記録やメモに残した発話がかかった区切りだけをIndexedDBへ保存する。
+   残さなかった区切りは、次の区切りが終わった時点で捨てる */
+var SEG=20000,stream=null,segTimer=null,curSeg=null,prevSeg=null;
+function audioMsg(s){$('audio-msg').textContent=s}
+function recType(){var c=['audio/webm;codecs=opus','audio/mp4','audio/webm'];for(var i=0;i<c.length;i++){try{if(MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return ''}
+function startAudio(){
+  if(!S.keepAudio||stream)return;
+  if(!window.MediaRecorder||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){audioMsg('このブラウザでは音声を保存できません。文字起こしだけ続けます。');return}
+  audioMsg('');
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(st){
+    if(!micOn||!S.keepAudio||stream){st.getTracks().forEach(function(t){t.stop()});return}
+    stream=st;newSeg();
+  }).catch(function(){audioMsg('マイクの音声を取得できなかったため、音声は保存しません。文字起こしだけ続けます。')});
+}
+function newSeg(){
+  if(!stream)return;
+  var ty=recType(),o={audioBitsPerSecond:24000},r;if(ty)o.mimeType=ty;
+  try{r=new MediaRecorder(stream,o)}catch(e){try{r=new MediaRecorder(stream)}catch(e2){audioMsg('この端末では録音を始められませんでした。文字起こしだけ続けます。');stopAudio();return}}
+  var seg={id:'a'+uid(),t:Date.now(),chunks:[],keep:false,done:false,stored:false,rec:r};
+  r.ondataavailable=function(ev){if(ev.data&&ev.data.size)seg.chunks.push(ev.data)};
+  r.onstop=function(){seg.blob=new Blob(seg.chunks,{type:r.mimeType||ty||''});seg.chunks=[];seg.done=true;if(seg.keep)storeSeg(seg)};
+  curSeg=seg;
+  try{r.start()}catch(e){audioMsg('この端末では録音を始められませんでした。文字起こしだけ続けます。');curSeg=null;stopAudio();return}
+  clearTimeout(segTimer);segTimer=setTimeout(function(){var old=curSeg;if(!old)return;prevSeg=old;newSeg();try{old.rec.stop()}catch(e){}},SEG);
+}
+function storeSeg(seg){
+  if(seg.stored||!seg.blob||!seg.blob.size)return;seg.stored=true;
+  clipPut({id:seg.id,t:seg.t,blob:seg.blob,size:seg.blob.size,type:seg.blob.type},function(ok){
+    if(!ok)audioMsg('音声を保存できませんでした。設定の「データ」で空き容量を確認してください。');
+    renderStore();if(openId)fillAudio();
+  });
+}
+/* 記録に、いまの区切り(始まって8秒以内なら直前の区切りも)をひも付ける */
+function attachAudio(e){
+  if(!curSeg)return;
+  var ids=e.clips?e.clips.slice():[];
+  if(prevSeg&&Date.now()-curSeg.t<8000){prevSeg.keep=true;if(prevSeg.done)storeSeg(prevSeg);if(ids.indexOf(prevSeg.id)<0)ids.push(prevSeg.id)}
+  curSeg.keep=true;if(ids.indexOf(curSeg.id)<0)ids.push(curSeg.id);
+  e.clips=ids;
+}
+function stopAudio(){
+  clearTimeout(segTimer);
+  if(curSeg){try{curSeg.rec.stop()}catch(e){}}
+  if(stream){stream.getTracks().forEach(function(t){t.stop()})}
+  stream=null;curSeg=null;prevSeg=null;
+}
 
 /* マイク(ブラウザ標準の音声認識) */
 var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -770,15 +921,16 @@ function startMic(){
   };
   rec.onend=function(){
     if(micOn){try{rec.start()}catch(e){micOn=false}}
-    if(!micOn){clearInterval(micTick);$('interim').textContent='';renderBuf()}
+    if(!micOn){clearInterval(micTick);stopAudio();$('interim').textContent='';renderBuf()}
   };
   try{rec.start();micOn=true}catch(e){micOn=false;micMsg('音声認識を開始できませんでした。')}
   /* 聞き取っていた時間を日ごとに分単位で数える(回数を見るときの目安) */
+  if(micOn)startAudio();
   clearInterval(micTick);if(micOn)micTick=setInterval(function(){var k=dayKey(Date.now());S.listen[k]=(S.listen[k]||0)+1;save()},60000);
   clearTimeout(micTimer);micTimer=setTimeout(function(){if(micOn){stopMic();micMsg('60分たったため自動で止めました。')}},3600000);
   renderBuf();
 }
-function stopMic(){micOn=false;clearTimeout(micTimer);clearInterval(micTick);if(rec){try{rec.stop()}catch(e){}}$('interim').textContent='';renderBuf()}
+function stopMic(){micOn=false;clearTimeout(micTimer);clearInterval(micTick);stopAudio();if(rec){try{rec.stop()}catch(e){}}$('interim').textContent='';renderBuf()}
 
 /* 位置情報 */
 function dist(a,b){var R=6371000,q=Math.PI/180,dl=(b.lat-a.lat)*q,dg=(b.lng-a.lng)*q,x=Math.sin(dl/2)*Math.sin(dl/2)+Math.cos(a.lat*q)*Math.cos(b.lat*q)*Math.sin(dg/2)*Math.sin(dg/2);return 2*R*Math.asin(Math.sqrt(x))}
@@ -796,6 +948,8 @@ function startGeo(){
 function stopGeo(){if(watchId!==null&&navigator.geolocation){navigator.geolocation.clearWatch(watchId);watchId=null}}
 
 renderAll();
+/* どの記録からも使われていない音声(記録を消したあとの残りなど)を起動時に片付ける */
+clipAll(function(cl){var u=usedClips();clipDel(cl.filter(function(c){return !u[c.id]}).map(function(c){return c.id}),function(){renderStore()})});
 if(!navigator.share)$('share-btn').style.display='none';
 if(S.geo)startGeo();
 if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('./sw.js').catch(function(){})})}
