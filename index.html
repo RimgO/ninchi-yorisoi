@@ -355,7 +355,7 @@ var lastId=null,filter='all',photoData='',buffer=[],timer=null,scriptIdx=0,armed
 if(!S.placeGeo)S.placeGeo={};
 var typeOf=function(id){for(var i=0;i<S.types.length;i++)if(S.types[i].id===id)return S.types[i];return null};
 var micTick=null,chgSample=false,TRACK={repeat:1,qtime:1,qplace:1};
-var GAPS=[['5分以内',3],['30分以内',20],['数時間ぶり',180]];
+var GAPS=[['1分以内',0.5],['5分以内',3],['30分以内',20],['数時間ぶり',180]];
 /* v2: 変化の記録用の種別とシナリオを、既存の保存データにも足す */
 (function(){
   if(S.v>=2)return;
@@ -369,6 +369,28 @@ var GAPS=[['5分以内',3],['30分以内',20],['数時間ぶり',180]];
 })();
 /* v3: 残した発話の音声を保存する設定 */
 if(!(S.v>=3)){S.keepAudio=true;S.v=3;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+if(!S.topicNames)S.topicNames={};
+
+/* 同じ話の間隔は、同じ話(topic)の前回の記録からの時間を自動で計る。
+   前回の記録がない最初の1件だけは、聞き取りで分かった間隔(gap0)か、手で選んだ目安(est)を使う */
+function fmtGap(m){var x=Math.round(m*60);if(x<60)return x+'秒';if(x<3600)return Math.floor(x/60)+'分'+(x%60?(x%60)+'秒':'');if(x<86400)return (Math.round(x/360)/10)+'時間';return (Math.round(x/8640)/10)+'日'}
+function prevInTopic(e){var p=null;S.events.forEach(function(x){if(x!==e&&x.typeId==='repeat'&&x.topic&&x.topic===e.topic&&x.t<e.t&&(!p||x.t>p.t))p=x});return p}
+function recalc(e){
+  if(e.typeId!=='repeat'||!e.topic)return;
+  var p=prevInTopic(e);
+  if(e.gap0){e.gap=e.gap0;e.extra=fmtGap(e.gap)+'ぶり'}
+  else if(p){e.gap=Math.max(0.01,Math.round((e.t-p.t)/600)/100);e.extra=fmtGap(e.gap)+'ぶり'}
+  else if(e.est){e.gap=e.estMin;e.extra=e.est}
+  else{e.gap=0;e.extra=''}
+}
+function recalcAll(){S.events.forEach(recalc)}
+function topicName(id){var n=S.topicNames[id];return n?(n.length>10?n.slice(0,10)+'…':n):'名前なしの話'}
+/* 直近24時間に記録のある話を、新しい順に最大4つ */
+function recentTopics(now){
+  var m={},a=[];
+  S.events.forEach(function(x){if(x.typeId==='repeat'&&x.topic&&now-x.t<864e5&&x.t<=now){if(!m[x.topic]){m[x.topic]={id:x.topic,last:0,n:0};a.push(m[x.topic])}m[x.topic].n++;if(x.t>m[x.topic].last)m[x.topic].last=x.t}});
+  return a.sort(function(p,q){return q.last-p.last}).slice(0,4);
+}
 var openId=null,urls=[];
 
 /* 音声クリップの保存先(IndexedDB)。記録本体のlocalStorageには入りきらないため分ける */
@@ -416,7 +438,14 @@ function renderHome(){
     var t=typeOf(e.typeId)||{name:'記録',icon:'',extra:'none'};
     h='<div class="card stack last"><div class="row" style="justify-content:space-between"><h3>'+esc(t.icon)+' '+esc(t.name)+' を記録しました</h3><span class="muted">'+hm(e.t)+' ・ '+esc(e.place)+'</span></div>';
     if(t.extra==='level')h+='<div class="row lv">'+['弱','中','強'].map(function(l){return '<button class="btn" data-act="lv" data-v="'+l+'" aria-pressed="'+(e.extra===l)+'">'+l+'</button>'}).join('')+'</div>';
-    if(t.extra==='gap')h+='<div class="row lv"><span class="muted">前に同じ話が出たのは</span>'+GAPS.map(function(g){return '<button class="btn" data-act="gapv" data-v="'+g[0]+'" aria-pressed="'+(e.extra===g[0])+'">'+g[0]+'</button>'}).join('')+'</div><input class="field" id="last-note" value="'+esc(e.note||'')+'" placeholder="どんな話か(任意)" aria-label="話の内容">';
+    if(t.extra==='gap'&&e.topic){
+      var pv=prevInTopic(e),cnt=S.events.filter(function(x){return x.typeId==='repeat'&&x.topic===e.topic&&x.t<=e.t}).length,tps=recentTopics(e.t);
+      if(!tps.some(function(x){return x.id===e.topic}))tps.unshift({id:e.topic});
+      if(pv||e.gap0)h+='<p style="margin:0;font-weight:700">前回から '+fmtGap(e.gap)+'(自動で計りました)<span class="muted" style="font-weight:400"> ・ この話の記録は'+cnt+'回目</span></p>';
+      else h+='<p class="muted" style="margin:0">この話の記録は初めてです。次に同じ話が出たときに押すと、間隔を自動で計ります。</p><div class="row lv"><span class="muted">前に出たのは(任意)</span>'+GAPS.map(function(g){return '<button class="btn small" data-act="gapv" data-v="'+g[0]+'" aria-pressed="'+(e.est===g[0])+'">'+g[0]+'</button>'}).join('')+'</div>';
+      h+='<div class="row lv"><span class="muted">どの話</span>'+tps.map(function(x){return '<button class="btn small" data-act="topic" data-v="'+esc(x.id)+'" aria-pressed="'+(x.id===e.topic)+'">'+esc(topicName(x.id))+'</button>'}).join('')+'<button class="btn small" data-act="topic" data-v="new">別の話</button></div>'+
+        '<input class="field" id="last-note" value="'+esc(e.note||S.topicNames[e.topic]||'')+'" placeholder="どんな話か(任意。話の名前になります)" aria-label="話の内容">';
+    }
     if(t.extra==='num')h+='<div class="row"><input class="field" id="last-extra" inputmode="decimal" style="width:120px" value="'+esc(e.extra)+'" aria-label="数値"><span>'+esc(t.unit||'')+'</span></div>';
     if(t.extra==='text')h+='<input class="field" id="last-extra" value="'+esc(e.extra)+'" placeholder="内容や量をひとこと" aria-label="内容">';
     h+='<div class="row"><button class="btn small" data-act="shift" data-v="10">10分前にする</button><button class="btn small" data-act="shift" data-v="30">30分前にする</button><button class="btn small" data-act="undo" style="margin-left:auto;color:var(--alert)">取り消す</button></div></div>';
@@ -426,7 +455,7 @@ function renderHome(){
 
 function renderBuf(){
   $('buf').innerHTML=buffer.length?buffer.map(function(b){
-    return '<li class="'+(b.sc||b.rep?'hit':'')+'"><time>'+hm(b.t)+'</time><span class="tx">'+esc(b.text)+(b.sc?' <span class="chip auto">'+esc(b.sc.name)+'</span>':'')+(b.rep?' <span class="chip auto">同じ話 ・ '+gapLabel(b.rep.gap)+'</span>':'')+'</span>'+
+    return '<li class="'+(b.sc||b.rep?'hit':'')+'"><time>'+hm(b.t)+'</time><span class="tx">'+esc(b.text)+(b.sc?' <span class="chip auto">'+esc(b.sc.name)+'</span>':'')+(b.rep?' <span class="chip auto">同じ話 ・ '+fmtGap(b.rep.gap)+'ぶり'+'</span>':'')+'</span>'+
       (b.saved?'<span class="muted">保存済み</span>':'<button class="btn small" data-act="keep-line" data-v="'+b.id+'">残す</button>')+'</li>'}).join('')
     :'<li><span class="muted">まだ発話がありません。</span></li>';
   $('dash-state').innerHTML=micOn?'<span class="rec"></span>録音中':(timer?'<span class="rec"></span>再生中':'停止中');
@@ -591,9 +620,8 @@ function findRepeat(text,t){
   for(var i=S.heard.length-1;i>=0;i--){var h=S.heard[i];if(t-h.t<REP_MIN_GAP)continue;if(sim(a,grams(h.text))>=REP_TH)return h}
   return null;
 }
-function gapLabel(m){return m<60?m+'分ぶり':(m<1440?(Math.round(m/6)/10)+'時間ぶり':'1日ぶり')}
 function saveRepeat(l){
-  var re={id:uid(),kind:'event',typeId:'repeat',t:l.t,place:S.place,extra:gapLabel(l.rep.gap),gap:l.rep.gap,topic:l.rep.topic,note:l.text,src:'auto',scenario:'同じ話'};attachAudio(re);S.events.push(re);
+  var re={id:uid(),kind:'event',typeId:'repeat',t:l.t,place:S.place,extra:'',gap:l.rep.gap,gap0:l.rep.gap,topic:l.rep.topic,note:l.text,src:'auto',scenario:'同じ話'};attachAudio(re);S.events.push(re);recalc(re);if(!S.topicNames[re.topic])S.topicNames[re.topic]=l.text.slice(0,12);
   l.repSaved=true;if(!l.sc)l.saved=true;
   save();renderTimeline();renderSummary();renderChange();
 }
@@ -601,7 +629,7 @@ function pushLine(text){
   var now=Date.now(),sc=matchScenario(text),line={id:uid(),t:now,text:text,sc:sc,saved:false};
   S.heard=(S.heard||[]).filter(function(h){return now-h.t<864e5});
   var prev=(sc&&sc.track)?null:findRepeat(text,now);
-  if(prev){if(!prev.topic)prev.topic=uid();line.rep={gap:Math.max(1,Math.round((now-prev.t)/60000)),topic:prev.topic}}
+  if(prev){if(!prev.topic)prev.topic=uid();line.rep={gap:Math.max(0.01,Math.round((now-prev.t)/600)/100),topic:prev.topic}}
   if(S.repeatOn){S.heard.push({t:now,text:text,topic:line.rep?line.rep.topic:''});if(S.heard.length>300)S.heard.shift()}
   var lim=now-600000;buffer=buffer.filter(function(b){return b.t>=lim});buffer.push(line);if(buffer.length>40)buffer.shift();
   if(line.rep&&S.auto)saveRepeat(line);
@@ -612,7 +640,7 @@ function pushLine(text){
 function median(a){if(!a.length)return null;a=a.slice().sort(function(x,y){return x-y});var m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2}
 function weekStart(t){var d=new Date(t);d.setHours(0,0,0,0);d.setDate(d.getDate()-((d.getDay()+6)%7));return d.getTime()}
 function md(t){var d=new Date(t);return (d.getMonth()+1)+'/'+d.getDate()}
-function fm(m){return m==null?'—':(m<60?Math.round(m)+'分':(Math.round(m/6)/10)+'時間')}
+function fm(m){return m==null?'—':(m<1?Math.round(m*60)+'秒':(m<10?r1(m)+'分':(m<60?Math.round(m)+'分':(Math.round(m/6)/10)+'時間')))}
 function r1(x){return Math.round(x*10)/10}
 /* 見本データ: 保存はせず、この画面の表示にだけ使う作りものの10週間 */
 function sampleData(){
@@ -754,7 +782,7 @@ $('memo-photo').addEventListener('change',function(ev){
 document.addEventListener('input',function(ev){
   var el=ev.target;
   if(el.id==='last-extra'){var e=evOf(lastId);if(e){e.extra=el.value.trim();save();renderTimeline();renderSummary()}}
-  if(el.id==='last-note'){var e2=evOf(lastId);if(e2){e2.note=el.value.trim();save();renderTimeline();renderSummary()}}
+  if(el.id==='last-note'){var e2=evOf(lastId);if(e2){e2.note=el.value.trim();if(e2.topic){if(e2.note)S.topicNames[e2.topic]=e2.note;else delete S.topicNames[e2.topic]}save();renderTimeline();renderSummary()}}
 });
 document.addEventListener('change',function(ev){
   var el=ev.target,c=el.getAttribute('data-chg'),v=el.getAttribute('data-v');
@@ -784,11 +812,16 @@ document.addEventListener('click',function(ev){
     case 'place':S.place=v;save();renderHome();break;
     case 'rec':
       e={id:uid(),kind:'event',typeId:v,t:Date.now(),place:S.place,extra:''};
+      if(v==='repeat'){
+        /* 直近3時間に記録した話があれば、その続きとして間隔を自動で計る。違う話なら記録後に選び直せる */
+        var rt=recentTopics(e.t);e.topic=rt.length&&e.t-rt[0].last<108e5?rt[0].id:uid();recalc(e);
+      }
       attachAudio(e);S.events.push(e);lastId=e.id;save();renderHome();renderTimeline();renderSummary();renderChange();
       if(navigator.vibrate){try{navigator.vibrate(20)}catch(x){}}
       break;
     case 'lv':e=evOf(lastId);if(e){e.extra=e.extra===v?'':v;save();renderHome();renderTimeline();renderSummary()}break;
-    case 'gapv':e=evOf(lastId);if(e){if(e.extra===v){e.extra='';e.gap=0}else{e.extra=v;GAPS.forEach(function(g){if(g[0]===v)e.gap=g[1]})}save();renderHome();renderTimeline();renderSummary();renderChange()}break;
+    case 'gapv':e=evOf(lastId);if(e){if(e.est===v){delete e.est;delete e.estMin}else{e.est=v;GAPS.forEach(function(g){if(g[0]===v)e.estMin=g[1]})}recalc(e);save();renderHome();renderTimeline();renderSummary();renderChange()}break;
+    case 'topic':e=evOf(lastId);if(e){e.topic=v==='new'?uid():v;if(v==='new')e.note='';else if(!e.note)e.note=S.topicNames[v]||'';recalcAll();save();renderHome();renderTimeline();renderSummary();renderChange()}break;
     case 'tip':var tp=$('tip-'+el.getAttribute('data-tip'));if(tp)tp.textContent=v;break;
     case 'chg-sample':chgSample=!chgSample;renderChange();break;
     case 'chg-copy':
@@ -797,8 +830,8 @@ document.addEventListener('click',function(ev){
         .then(function(){$('chg-msg').textContent='コピーしました'})
         .catch(function(){$('chg-msg').textContent='コピーできませんでした'});
       break;
-    case 'shift':e=evOf(lastId);if(e){e.t-=(+v)*60000;save();renderHome();renderTimeline();renderSummary()}break;
-    case 'undo':var ue=evOf(lastId),uc=ue?clipsOf([ue]):[];S.events=S.events.filter(function(x){return x.id!==lastId});lastId=null;save();dropClips(uc);renderHome();renderTimeline();renderSummary();renderChange();break;
+    case 'shift':e=evOf(lastId);if(e){e.t-=(+v)*60000;recalcAll();save();renderHome();renderTimeline();renderSummary();renderChange()}break;
+    case 'undo':var ue=evOf(lastId),uc=ue?clipsOf([ue]):[];S.events=S.events.filter(function(x){return x.id!==lastId});lastId=null;recalcAll();save();dropClips(uc);renderHome();renderTimeline();renderSummary();renderChange();break;
     case 'open':openId=openId===v?null:v;renderTimeline();break;
     case 'del-audio':e=evOf(v);if(e){var dc=e.clips||[];delete e.clips;save();dropClips(dc);renderTimeline()}break;
     case 'clear-audio':S.events.forEach(function(x){delete x.clips});save();clipClear(function(){renderStore();renderTimeline()});break;
@@ -831,7 +864,7 @@ document.addEventListener('click',function(ev){
     case 'filter':filter=v;
       [].forEach.call(document.querySelectorAll('#tl-filter button'),function(b){b.setAttribute('aria-pressed',b.getAttribute('data-v')===v)});
       renderTimeline();break;
-    case 'del':var de=evOf(v),dl=de?clipsOf([de]):[];S.events=S.events.filter(function(x){return x.id!==v});if(lastId===v)lastId=null;if(openId===v)openId=null;save();dropClips(dl);renderHome();renderTimeline();renderSummary();renderChange();break;
+    case 'del':var de=evOf(v),dl=de?clipsOf([de]):[];S.events=S.events.filter(function(x){return x.id!==v});if(lastId===v)lastId=null;if(openId===v)openId=null;recalcAll();save();dropClips(dl);renderHome();renderTimeline();renderSummary();renderChange();break;
     case 'copy':
       var txt=buildSummary();
       (navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(txt):Promise.reject())
