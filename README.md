@@ -56,4 +56,4 @@
 - AI要約、URL共有は未実装です。
 - 会話シナリオの判定はキーワードの一致だけです。
 - 記録は端末のブラウザ内(localStorage)に保存します。保存キーは ninchi-yorisoi-v1 で、同じドメインで公開している yorisoi の記録とは別になります。Safariとホーム画面のアイコンでは保存場所が別になることがあります。
-- sw.jsを更新したら CACHE の名前(現在は ninchi-yorisoi-v4)を変えてください。
+- sw.jsを更新したら CACHE の名前(現在は ninchi-yorisoi-v5)を変えてください。

@@ -1,6 +1,6 @@
 {
-  "name": "yorisoi 見守り記録",
-  "short_name": "見守り記録",
+  "name": "ninchi-yorisoi",
+  "short_name": "ninchi-yorisoi",
   "description": "同じ話や日時の質問の間隔を記録し、週ごとの変化を見る家族向けの記録アプリ(試作)",
   "lang": "ja",
   "start_url": "./",
